@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Pitch and time trainer</title>
+<meta name="claude:search" content="A phone singing trainer that listens through the microphone. You sing notes on a steady beat and get separate pitch and timing scores, with the visual guide fading in three stages. An ear training and rhythm practice game.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#eef1f7;--ink:#1b2040;--soft:#5a6088;--card:#fff;--note:#b9c2ee;--voice:#c2410c;--go:#3640a8;--gotext:#fff;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171a33;--ink:#eef0ff;--soft:#a5abd6;--card:#232748;--note:#454d8c;--voice:#ffb454;--go:#8f9bff;--gotext:#141735;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#171a33;--ink:#eef0ff;--soft:#a5abd6;--card:#232748;--note:#454d8c;--voice:#ffb454;--go:#8f9bff;--gotext:#141735;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:14px}
+h1{font-size:1.3rem;margin:0 0 8px}
+canvas{width:100%;height:42vh;min-height:240px;background:var(--card);border-radius:14px;display:block}
+p{margin:10px 0;min-height:2.8em}
+.row{display:flex;gap:8px;margin:8px 0}
+button,select{flex:1;font:inherit;padding:13px 6px;border:0;border-radius:10px;background:var(--card);color:var(--ink);min-width:0}
+button.go,button[aria-pressed=true]{background:var(--go);color:var(--gotext)}
+button:disabled{opacity:.4}
+small{color:var(--soft);display:block}
+</style></head><body><main>
+<h1>Pitch and time trainer</h1>
+<canvas id="c" aria-label="Note track and your voice"></canvas>
+<p id="msg" aria-live="polite">Put in wired earbuds if you have them, then turn on the mic.</p>
+<div class="row"><button class="go" id="mic">Turn on mic</button></div>
+<div class="row"><button id="find" disabled>Find my note</button><button id="cal" disabled>Set timing</button></div>
+<div class="row" id="stages"><button aria-pressed="true">Live line</button><button aria-pressed="false">Guess first</button><button aria-pressed="false">No line</button></div>
+<div class="row">
+<select id="level" aria-label="Level"><option value="0">One note</option><option value="1">Two notes</option><option value="2">Three notes, faster changes</option></select>
+<select id="bpm" aria-label="Speed"><option value="60">Slow</option><option value="72" selected>Medium</option><option value="88">Quick</option></select></div>
+<div class="row"><button id="hear" disabled>Hear it</button><button class="go" id="start" disabled>Start singing</button></div>
+<div class="row" id="guess" hidden><button data-g="-1">I was low</button><button data-g="0">On it</button><button data-g="1">I was high</button></div>
+<small id="stats"></small>
+<small>Sing “da” once on every beat. Stop if your throat hurts or you get hoarse.</small>
+</main>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+let S={note:null,lat:.15,tol:60,guesses:0,right:0};
+try{Object.assign(S,JSON.parse(localStorage.getItem('pt')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('pt',JSON.stringify(S))}catch(e){}};
+let ac,an,buf,stage=0,run=null,busy=null,last=null,env=[],lastOn=0,nodes=[];
+const say=t=>$('msg').textContent=t,hz=m=>440*2**((m-69)/12);
+const name=m=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((Math.round(m)%12)+12)%12]+(Math.floor(Math.round(m)/12)-1);
+const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]};
+const stats=()=>$('stats').textContent=(S.note?`Home note ${name(S.note)}. `:'')+`Close enough means within ${S.tol/100} of a half step.`+(S.guesses?` Your ear: ${S.right} of ${S.guesses} guesses right.`:'');
+function tone(m,t,d,v=.18){const o=ac.createOscillator(),a=ac.createGain();o.type='triangle';o.frequency.value=m;a.gain.setValueAtTime(0,t);a.gain.linearRampToValueAtTime(v,t+.01);a.gain.linearRampToValueAtTime(0,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d+.02);nodes.push(o)}
+function pitch(){
+  const n=buf.length>>1,x=new Float32Array(n),sr=ac.sampleRate/2;
+  for(let i=0;i<n;i++)x[i]=(buf[2*i]+buf[2*i+1])/2;
+  const W=n/2,max=Math.min(W,Math.floor(sr/60)),d=new Float32Array(max);let sum=0;
+  for(let t=1;t<max;t++){let s=0;for(let i=0;i<W;i++){const e=x[n-W-max+i]-x[n-W-max+i+t];s+=e*e}sum+=s;d[t]=s*t/(sum||1)}
+  for(let t=Math.floor(sr/900);t<max-1;t++)if(d[t]<.15){
+    while(t+1<max-1&&d[t+1]<d[t])t++;
+    const a=d[t-1],b=d[t],c=d[t+1],p=t+(a-c)/(2*(a-2*b+c)||1);
+    return 69+12*Math.log2(sr/p/440)}
+  return null}
+function listen(){
+  an.getFloatTimeDomainData(buf);let e=0;for(let i=buf.length-512;i<buf.length;i++)e+=buf[i]**2;
+  const vol=Math.sqrt(e/512),now=ac.currentTime;
+  env=env.filter(q=>now-q.t<.15);const low=env.length?Math.min(...env.map(q=>q.v)):0;env.push({t:now,v:vol});
+  const onset=vol>.02&&vol>low*1.7&&now-lastOn>.3;if(onset)lastOn=now;
+  return{now,onset,m:vol>.01?pitch():null}}
+const fold=(m,ref)=>m-12*Math.round((m-ref)/12);
+function melody(){const h=S.note,l=+$('level').value;
+  const p=[[h],[h,h+2],[h,h+2,h+4,h+2]][l],len=[16,4,2][l];
+  return Array.from({length:16},(_,i)=>p[Math.floor(i/len)%p.length])}
+function begin(){
+  nodes.forEach(o=>{try{o.stop()}catch(e){}});nodes=[];ac.resume();
+  const beat=60/+$('bpm').value,notes=melody(),t0=ac.currentTime+.3+4*beat;
+  tone(hz(notes[0]),t0-4*beat,2.5*beat);
+  for(let i=-4;i<16;i++)if(!(stage==2&&i>=12))tone(i<0?1500:1000,t0+i*beat,.04,.12);
+  run={beat,notes,t0,pts:[],ons:[],stage};last=null;$('guess').hidden=true;
+  say('Listen to the note and count four, then sing.')}
+function finish(){
+  const r=run;run=null;last=r;
+  const errs=[],hit=r.notes.map((n,i)=>{const a=r.pts.filter(p=>p.b>=i+.15&&p.b<i+.9).map(p=>(p.m-n)*100);if(a.length<3)return false;const m=med(a);errs.push(m);return Math.abs(m)<=S.tol});
+  const off=r.notes.map((n,i)=>{const c=r.ons.map(b=>(b-i)*r.beat).filter(s=>Math.abs(s)<r.beat/2);return c.length?c.sort((a,b)=>Math.abs(a)-Math.abs(b))[0]:null}).filter(v=>v!==null);
+  if(!errs.length){last=null;return say('I didn’t hear enough singing. Move the mic closer and try again.')}
+  const ps=hit.filter(Boolean).length,ts=off.filter(v=>Math.abs(v)<=.13).length,lean=off.length?med(off):0;
+  r.bias=med(errs);
+  r.text=`Pitch: ${ps} of 16 beats. Timing: ${ts} of 16`+(Math.abs(lean)>.06?`, mostly ${lean>0?'late':'early'}.`:'.');
+  if(ps>=13&&S.tol>30){S.tol-=10;r.text+=' The pitch target just got a bit tighter.'}
+  save();stats();
+  if(r.stage==1){r.hide=true;$('guess').hidden=false;say('Before you see it: were you mostly low, on it or high?')}else say(r.text)}
+$('guess').onclick=e=>{const v=e.target.dataset.g;if(v===undefined||!last)return;
+  const real=Math.abs(last.bias)<=S.tol/2?0:Math.sign(last.bias);S.guesses++;if(+v===real)S.right++;save();stats();
+  last.hide=false;$('guess').hidden=true;say((+v===real?'Your ear was right. ':`You were actually ${['low','on it','high'][real+1]}. `)+last.text)};
+function draw(){
+  const W=cv.width=cv.clientWidth*devicePixelRatio,H=cv.height=cv.clientHeight*devicePixelRatio,css=getComputedStyle(document.documentElement),col=n=>css.getPropertyValue(n);
+  const r=run||last,h=S.note||57,y=m=>H/2-(m-h-2)*H/14,fs=14*devicePixelRatio;g.font=fs+'px system-ui';
+  if(!r){g.fillStyle=col('--soft');g.textAlign='center';
+    const v=busy&&busy.now;g.fillText(v?`You’re on ${name(v)}`:'Your notes will show here',W/2,H/2);return}
+  const beat=run?(ac.currentTime-S.lat-r.t0)/r.beat:0,x=run?b=>W*.3+(b-beat)*W/5:b=>W*.04+b*W*.92/16;
+  r.notes.forEach((n,i)=>{g.fillStyle=col('--note');g.fillRect(x(i),y(n)-H/28,(x(i+1)-x(i))*.85,H/14);
+    if(run||!i||n!=r.notes[i-1]){g.fillStyle=col('--ink');g.fillText(name(n),x(i)+3,y(n)-H/24)}});
+  if(run){g.fillStyle=col('--soft');g.fillRect(W*.3,0,2,H);if(beat<0)g.fillText(String(Math.max(1,Math.ceil(-beat))),W*.3+10,fs*1.5)}
+  if(run?r.stage==0:!r.hide&&r.stage!=2){g.fillStyle=col('--voice');r.pts.forEach(p=>g.fillRect(x(p.b),y(p.m)-3*devicePixelRatio,5*devicePixelRatio,6*devicePixelRatio))}}
+function loop(){
+  if(an){const s=listen();
+    if(run){const b=(s.now-S.lat-run.t0)/run.beat;
+      if(b>-.4&&b<16){if(s.onset)run.ons.push(b);
+        const n=run.notes[Math.max(0,Math.min(15,Math.floor(b)))];
+        if(s.m!==null){const m=fold(s.m,n);run.pts.push({b,m});
+          if(run.stage==0&&b>=0){const c=(m-n)*100;say(Math.abs(c)<=S.tol?'On it':c>0?'A bit high, ease down':'A bit low, lift up')}}}
+      if(b>16.3)finish()}
+    else if(busy)busy.step(s)}
+  draw();requestAnimationFrame(loop)}
+const lock=v=>['find','cal','hear','start'].forEach(i=>$(i).disabled=v||((i=='hear'||i=='start')&&!S.note));
+$('mic').onclick=async()=>{
+  try{ac=new(window.AudioContext||window.webkitAudioContext)();
+    const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    await ac.resume();an=ac.createAnalyser();an.fftSize=4096;buf=new Float32Array(4096);ac.createMediaStreamSource(st).connect(an);
+    $('mic').textContent='Mic is on';$('mic').disabled=true;lock(false);
+    say(S.note?'Ready. Press “Hear it” or “Start singing”.':'Mic works. Next, press “Find my note”.')}
+  catch(e){say('The mic is blocked here. Allow it in your browser settings, or tell Claude it was blocked.')}};
+$('find').onclick=()=>{lock(true);const got=[],end=ac.currentTime+6;say('Say a relaxed “ahh” wherever it’s comfortable. Don’t aim.');
+  busy={step(s){this.now=s.m;if(s.m!==null)got.push(s.m);
+    if(s.now>end){busy=null;last=null;if(got.length>30){S.note=Math.round(med(got));save();say(`Your home note is ${name(S.note)}. Press “Hear it”.`)}else say('I didn’t catch a steady note. Try again, a little louder.');lock(false);stats()}}}};
+$('cal').onclick=()=>{lock(true);const t0=ac.currentTime+2,off=[];say('Hold one earbud right against your phone’s mic and stay quiet. You’ll hear 8 clicks.');
+  for(let i=0;i<8;i++)tone(1000,t0+i*.7,.06,.9);
+  busy={step(s){if(s.onset){const d=(s.now-t0)%.7;if(s.now>t0&&d<.45)off.push(d)}
+    if(s.now>t0+6){busy=null;lock(false);if(off.length>=5){S.lat=med(off);save();say('Timing is set for this phone.')}else say('I couldn’t hear the clicks. Turn the volume up and try again.')}}}};
+$('hear').onclick=()=>{const b=60/+$('bpm').value;ac.resume();melody().forEach((m,i)=>tone(hz(m),ac.currentTime+.1+i*b,b*.7));say('Listen to when the note changes.')};
+$('start').onclick=begin;
+[...$('stages').children].forEach((b,i,all)=>b.onclick=()=>{stage=i;all.forEach((o,j)=>o.setAttribute('aria-pressed',i==j));$('guess').hidden=true;last=null;
+  say(['See your voice as you sing.','Sing without the line, guess, then see it.','Score only. The click also drops for the last four beats.'][i])});
+stats();loop();
+</script></body></html>
